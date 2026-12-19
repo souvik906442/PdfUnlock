@@ -508,6 +508,7 @@ class MainActivity : ComponentActivity() {
             if (showPrint) {
                 PrintOptionsDialog(
                     p = p,
+                    file = unlockedFile,
                     per = printPer, onPer = { printPer = it },
                     scale = printScale, onScale = { printScale = it },
                     border = printBorder, onBorder = { printBorder = it },
@@ -527,6 +528,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun PrintOptionsDialog(
         p: Palette,
+        file: File,
         per: Int, onPer: (Int) -> Unit,
         scale: String, onScale: (String) -> Unit,
         border: Boolean, onBorder: (Boolean) -> Unit,
@@ -546,9 +548,12 @@ class MainActivity : ComponentActivity() {
                     .clip(shape)
                     .background(p.frost.copy(alpha = 0.97f))
                     .border(1.dp, p.rim, shape)
+                    .verticalScroll(rememberScrollState())
                     .padding(22.dp)
             ) {
                 Text("Print", p.ink, Title)
+                Spacer(Modifier.height(10.dp))
+                PrintPreview(p, file, per, scale, border, vertical)
                 Spacer(Modifier.height(14.dp))
                 Text("Pages per sheet", p.ink, BodyStrong)
                 Spacer(Modifier.height(6.dp))
