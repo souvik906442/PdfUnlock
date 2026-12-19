@@ -53,6 +53,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -295,6 +296,11 @@ class MainActivity : ComponentActivity() {
     private var sigReport by mutableStateOf<SigReport?>(null)
     private var showSig by mutableStateOf(false)
 
+    // true = signature stamp (yellow "?" + "Digitally signed by...") is removed from the unlocked copy
+    private var hideSigStamp by mutableStateOf(true)
+    private var currentPassword = ""
+    private val uiPrefs by lazy { getSharedPreferences("ui_prefs", MODE_PRIVATE) }
+
     private val openLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) openPdf(uri)
@@ -316,6 +322,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         PDFBoxResourceLoader.init(applicationContext)
+        hideSigStamp = uiPrefs.getBoolean("hide_sig_stamp", true)
         setContent { Screen() }
         handleIntent(intent)
     }
@@ -489,7 +496,7 @@ class MainActivity : ComponentActivity() {
 
             val rep = sigReport
             if (showSig && rep != null) {
-                SigDialog(p, rep) { showSig = false }
+                SigDialog(p, rep, hideSigStamp, { setHideSigStamp(it) }) { showSig = false }
             }
         }
     }
@@ -513,7 +520,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SigDialog(p: Palette, rep: SigReport, onClose: () -> Unit) {
+    private fun SigDialog(
+        p: Palette,
+        rep: SigReport,
+        hideStamp: Boolean,
+        onHideStamp: (Boolean) -> Unit,
+        onClose: () -> Unit
+    ) {
         val shape = RoundedCornerShape(30.dp)
         val fmt = remember { java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", java.util.Locale.getDefault()) }
         Dialog(
@@ -570,6 +583,18 @@ class MainActivity : ComponentActivity() {
                         "This check runs on the original file. A copy saved with “Save unlocked” is re-written, so it will not carry the signature.",
                         p.inkSoft, Caption
                     )
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Hide signature stamp", p.ink, BodyStrong)
+                        Text(
+                            "Removes the “?” and “Digitally signed by…” box from the page and from the saved copy",
+                            p.inkSoft, Caption
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = hideStamp, onCheckedChange = onHideStamp)
                 }
                 Spacer(Modifier.height(18.dp))
                 Pill("Close", p, Modifier.fillMaxWidth(), tint = Sky) { onClose() }
@@ -779,7 +804,7 @@ class MainActivity : ComponentActivity() {
                     contentResolver.openInputStream(uri)!!.use { input ->
                         PDDocument.load(input, password).use { doc ->
                             doc.setAllSecurityToBeRemoved(true)
-                            SigMark.removeStamp(doc)
+                            if (hideSigStamp) SigMark.removeStamp(doc)
                             doc.save(unlockedFile)
                         }
                     }
@@ -793,6 +818,7 @@ class MainActivity : ComponentActivity() {
             }
             when (outcome) {
                 Outcome.OK -> {
+                    currentPassword = password
                     if (fromUser && password.isNotEmpty()) {
                         fingerprint?.let { PasswordStore.save(this@MainActivity, it, password) }
                         PasswordStore.saveLast(this@MainActivity, password)
@@ -833,6 +859,19 @@ class MainActivity : ComponentActivity() {
             }
             if (sourceUri == uri) sigReport = report
         }
+    }
+
+    /** Switch: hide or show the signature stamp. Re-creates the unlocked copy with the new choice. */
+    private fun setHideSigStamp(hide: Boolean) {
+        if (hide == hideSigStamp) return
+        hideSigStamp = hide
+        uiPrefs.edit().putBoolean("hide_sig_stamp", hide).apply()
+        if (kind != Kind.Pdf || sourceUri == null) return
+        showSig = false
+        pages?.close()
+        pages = null
+        message = if (hide) "Signature stamp hidden" else "Signature stamp shown"
+        tryUnlock(currentPassword, fromUser = false)
     }
 
     private fun showPages() {
