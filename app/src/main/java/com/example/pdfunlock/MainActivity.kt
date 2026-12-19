@@ -53,7 +53,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -296,8 +295,8 @@ class MainActivity : ComponentActivity() {
     private var sigReport by mutableStateOf<SigReport?>(null)
     private var showSig by mutableStateOf(false)
 
-    // true = signature stamp (yellow "?" + "Digitally signed by...") is removed from the unlocked copy
-    private var hideSigStamp by mutableStateOf(true)
+    // 0 = hide the signature stamp, 1 = keep the original stamp (yellow "?"), 2 = green tick stamp (only if verified)
+    private var sigMode by mutableStateOf(0)
     private var currentPassword = ""
     private val uiPrefs by lazy { getSharedPreferences("ui_prefs", MODE_PRIVATE) }
 
@@ -322,7 +321,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         PDFBoxResourceLoader.init(applicationContext)
-        hideSigStamp = uiPrefs.getBoolean("hide_sig_stamp", true)
+        sigMode = uiPrefs.getInt("sig_mode", if (uiPrefs.getBoolean("hide_sig_stamp", true)) 0 else 1)
         setContent { Screen() }
         handleIntent(intent)
     }
@@ -496,7 +495,7 @@ class MainActivity : ComponentActivity() {
 
             val rep = sigReport
             if (showSig && rep != null) {
-                SigDialog(p, rep, hideSigStamp, { changeHideSigStamp(it) }) { showSig = false }
+                SigDialog(p, rep, sigMode, { changeSigMode(it) }) { showSig = false }
             }
         }
     }
@@ -523,8 +522,8 @@ class MainActivity : ComponentActivity() {
     private fun SigDialog(
         p: Palette,
         rep: SigReport,
-        hideStamp: Boolean,
-        onHideStamp: (Boolean) -> Unit,
+        mode: Int,
+        onMode: (Int) -> Unit,
         onClose: () -> Unit
     ) {
         val shape = RoundedCornerShape(30.dp)
@@ -585,17 +584,18 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Hide signature stamp", p.ink, BodyStrong)
-                        Text(
-                            "Removes the “?” and “Digitally signed by…” box from the page and from the saved copy",
-                            p.inkSoft, Caption
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = hideStamp, onCheckedChange = onHideStamp)
+                Text("Signature stamp on the page", p.ink, BodyStrong)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill("Hide", p, Modifier.weight(1f), tint = if (mode == 0) Sky else null) { onMode(0) }
+                    Pill("Original", p, Modifier.weight(1.3f), tint = if (mode == 1) Sky else null) { onMode(1) }
+                    Pill("Green ✓", p, Modifier.weight(1.3f), tint = if (mode == 2) Sky else null) { onMode(2) }
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Hide: no stamp. Original: the yellow “?” stamp. Green ✓: a tick stamp drawn by PdfUnlock, only when its check above is green. Also applies to the saved and shared copy.",
+                    p.inkSoft, Caption
+                )
                 Spacer(Modifier.height(18.dp))
                 Pill("Close", p, Modifier.fillMaxWidth(), tint = Sky) { onClose() }
             }
@@ -801,10 +801,22 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 try {
+                    val mode = sigMode
+                    // green tick stamp needs PdfUnlock's own check of the ORIGINAL file
+                    val okEntry: SigEntry? = if (mode == 2) {
+                        runCatching {
+                            val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                            SigVerify.verify(this@MainActivity, bytes, password)
+                        }.getOrNull()?.takeIf { it.level == SigLevel.VALID }?.entries?.firstOrNull()
+                    } else null
                     contentResolver.openInputStream(uri)!!.use { input ->
                         PDDocument.load(input, password).use { doc ->
                             doc.setAllSecurityToBeRemoved(true)
-                            if (hideSigStamp) SigMark.removeStamp(doc)
+                            if (mode != 1) {
+                                val boxes = if (mode == 2 && okEntry != null) SigMark.findBoxes(doc) else emptyList()
+                                SigMark.removeStamp(doc)
+                                if (okEntry != null && boxes.isNotEmpty()) SigMark.drawChecked(doc, boxes, okEntry)
+                            }
                             doc.save(unlockedFile)
                         }
                     }
@@ -861,16 +873,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Switch: hide or show the signature stamp. Re-creates the unlocked copy with the new choice. */
-    private fun changeHideSigStamp(hide: Boolean) {
-        if (hide == hideSigStamp) return
-        hideSigStamp = hide
-        uiPrefs.edit().putBoolean("hide_sig_stamp", hide).apply()
+    /** Chooses the stamp style (0 hide, 1 original, 2 green tick). Re-creates the unlocked copy with the new choice. */
+    private fun changeSigMode(mode: Int) {
+        if (mode == sigMode) return
+        sigMode = mode
+        uiPrefs.edit().putInt("sig_mode", mode).apply()
         if (kind != Kind.Pdf || sourceUri == null) return
         showSig = false
         pages?.close()
         pages = null
-        message = if (hide) "Signature stamp hidden" else "Signature stamp shown"
+        message = when (mode) {
+            0 -> "Signature stamp hidden"
+            1 -> "Original signature stamp shown"
+            else -> "Green tick stamp"
+        }
         tryUnlock(currentPassword, fromUser = false)
     }
 

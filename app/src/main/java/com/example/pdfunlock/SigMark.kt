@@ -3,6 +3,9 @@ package com.example.pdfunlock
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDSignatureField
@@ -46,6 +49,72 @@ object SigMark {
             }
             doc.documentCatalog.cosObject.removeItem(COSName.getPDFName("Perms"))
         } catch (_: Throwable) {
+        }
+    }
+
+    /** Where the signature stamps are (page index + box), read BEFORE removeStamp. */
+    class Box(val page: Int, val rect: PDRectangle)
+
+    fun findBoxes(doc: PDDocument): List<Box> {
+        val out = ArrayList<Box>()
+        try {
+            doc.pages.forEachIndexed { i, page ->
+                for (a in page.annotations) {
+                    if (isSigWidget(a)) {
+                        val r = a.rectangle
+                        if (r != null && r.width > 20f && r.height > 12f) out.add(Box(i, r))
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    private fun ascii(t: String?): String =
+        (t ?: "").map { if (it.code in 32..126) it else '?' }.joinToString("").trim()
+
+    /**
+     * Draws a clear green tick stamp in the place of the original stamp.
+     * Only used when PdfUnlock itself verified the signature (green). The stamp says so,
+     * because the saved copy no longer carries the real signature.
+     */
+    fun drawChecked(doc: PDDocument, boxes: List<Box>, e: SigEntry) {
+        val fmt = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", java.util.Locale.US)
+        val lines = ArrayList<String>()
+        lines.add("Signature verified (PdfUnlock check)")
+        lines.add("Digitally signed by " + ascii(e.signer))
+        if (!e.reason.isNullOrBlank()) lines.add("Reason: " + ascii(e.reason))
+        if (!e.location.isNullOrBlank()) lines.add("Location: " + ascii(e.location))
+        e.signedAt?.let { lines.add("Date: " + fmt.format(it)) }
+        for (b in boxes) {
+            try {
+                val page = doc.getPage(b.page)
+                PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                    val x = b.rect.lowerLeftX
+                    val top = b.rect.upperRightY
+                    val size = 15f
+                    // green tick
+                    cs.setStrokingColor(0.10f, 0.60f, 0.30f)
+                    cs.setLineWidth(2.6f)
+                    cs.moveTo(x + 1f, top - 9f)
+                    cs.lineTo(x + 6f, top - 14f)
+                    cs.lineTo(x + size, top - 2f)
+                    cs.stroke()
+                    // text
+                    cs.setNonStrokingColor(0f, 0f, 0f)
+                    var y = top - 8f
+                    for ((i, l) in lines.withIndex()) {
+                        cs.beginText()
+                        cs.setFont(if (i == 0) PDType1Font.HELVETICA_BOLD else PDType1Font.HELVETICA, 7f)
+                        cs.newLineAtOffset(x + size + 6f, y)
+                        cs.showText(l)
+                        cs.endText()
+                        y -= 8.5f
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 }
