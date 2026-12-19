@@ -475,6 +475,9 @@ class MainActivity : ComponentActivity() {
                     if (kind == Kind.Word || kind == Kind.Sheet) {
                         Pill("Edit", p, Modifier.weight(1f), tint = Sky, enabled = phase == Phase.Ready) { startEdit() }
                     }
+                    Pill("Convert", p, Modifier.weight(1.2f), enabled = phase == Phase.Ready) {
+                        shareFile("com.example.converter")
+                    }
                     Pill("Share", p, Modifier.weight(1f), enabled = phase == Phase.Ready) { shareFile() }
                 }
             }
@@ -1088,7 +1091,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Sends the open file (the unlocked copy for a PDF) to any app: WhatsApp, Gmail, Drive, Bluetooth... */
-    private fun shareFile() {
+    private fun shareFile(targetPackage: String? = null) {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1112,16 +1115,22 @@ class MainActivity : ComponentActivity() {
                 val ext = f.name.substringAfterLast('.', "").lowercase()
                 val mime = if (kind == Kind.Pdf) "application/pdf"
                 else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                // Converter only declares pdf/docx/xlsx/images/octet-stream, so anything else goes as octet-stream
+                val sendMime = if (targetPackage != null &&
+                    !(mime == "application/pdf" || mime.startsWith("image/") || ext == "docx" || ext == "xlsx")
+                ) "application/octet-stream" else mime
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", f)
                 val send = Intent(Intent.ACTION_SEND).apply {
-                    type = mime
+                    type = sendMime
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (targetPackage != null) setPackage(targetPackage)
                 }
                 try {
-                    startActivity(Intent.createChooser(send, "Share"))
+                    if (targetPackage != null) startActivity(send)
+                    else startActivity(Intent.createChooser(send, "Share"))
                 } catch (e: Exception) {
-                    message = "No app to share with"
+                    message = if (targetPackage != null) "Converter app is not installed" else "No app to share with"
                 }
             }.onFailure { message = "Share failed: ${it.message}" }
         }
