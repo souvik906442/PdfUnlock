@@ -82,7 +82,6 @@ object SigMark {
     fun drawChecked(doc: PDDocument, boxes: List<Box>, e: SigEntry) {
         val fmt = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", java.util.Locale.US)
         val lines = ArrayList<String>()
-        lines.add("Signature verified (PdfUnlock check)")
         lines.add("Digitally signed by " + ascii(e.signer))
         if (!e.reason.isNullOrBlank()) lines.add("Reason: " + ascii(e.reason))
         if (!e.location.isNullOrBlank()) lines.add("Location: " + ascii(e.location))
@@ -93,25 +92,37 @@ object SigMark {
                 PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                     val x = b.rect.lowerLeftX
                     val top = b.rect.upperRightY
-                    val size = 15f
-                    // green tick
+                    val tx = x + 20f
+                    // green tick (left of the text, so it never covers it)
                     cs.setStrokingColor(0.10f, 0.60f, 0.30f)
-                    cs.setLineWidth(2.6f)
-                    cs.moveTo(x + 1f, top - 9f)
-                    cs.lineTo(x + 6f, top - 14f)
-                    cs.lineTo(x + size, top - 2f)
+                    cs.setLineWidth(3f)
+                    cs.moveTo(x + 2f, top - 12f)
+                    cs.lineTo(x + 8f, top - 18f)
+                    cs.lineTo(x + 18f, top - 3f)
                     cs.stroke()
-                    // text
                     cs.setNonStrokingColor(0f, 0f, 0f)
-                    var y = top - 8f
-                    for ((i, l) in lines.withIndex()) {
+                    // heading, like Acrobat
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, 10f)
+                    cs.newLineAtOffset(tx, top - 10f)
+                    cs.showText("Signature valid")
+                    cs.endText()
+                    var y = top - 20f
+                    for (l in lines) {
                         cs.beginText()
-                        cs.setFont(if (i == 0) PDType1Font.HELVETICA_BOLD else PDType1Font.HELVETICA, 7f)
-                        cs.newLineAtOffset(x + size + 6f, y)
+                        cs.setFont(PDType1Font.HELVETICA, 7f)
+                        cs.newLineAtOffset(tx, y)
                         cs.showText(l)
                         cs.endText()
                         y -= 8.5f
                     }
+                    // honest footnote: this copy has no live signature
+                    cs.setNonStrokingColor(0.35f, 0.35f, 0.35f)
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA_OBLIQUE, 5.5f)
+                    cs.newLineAtOffset(tx, y - 1f)
+                    cs.showText("Checked by PdfUnlock on the original file")
+                    cs.endText()
                 }
             } catch (_: Throwable) {
             }
