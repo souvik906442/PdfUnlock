@@ -575,6 +575,29 @@ class MainActivity : ComponentActivity() {
                     Pill("75%", p, Modifier.weight(1f), tint = if (scale == "p75") Sky else null) { onScale("p75") }
                     Pill("50%", p, Modifier.weight(1f), tint = if (scale == "p50") Sky else null) { onScale("p50") }
                 }
+                val pct = when {
+                    scale == "p75" -> 75
+                    scale == "p50" -> 50
+                    scale.startsWith("c") -> (scale.drop(1).toIntOrNull() ?: 100).coerceIn(1, 100)
+                    else -> 100
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Custom: $pct%",
+                    if (scale.startsWith("c")) Sky else p.inkSoft,
+                    BodyStrong
+                )
+                androidx.compose.material3.Slider(
+                    value = pct.toFloat(),
+                    onValueChange = { v -> onScale("c" + v.toInt().coerceIn(1, 100)) },
+                    valueRange = 1f..100f,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = Sky,
+                        activeTrackColor = Sky,
+                        inactiveTrackColor = p.line
+                    )
+                )
                 if (per > 1) {
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

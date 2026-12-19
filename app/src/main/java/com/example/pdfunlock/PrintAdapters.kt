@@ -24,7 +24,7 @@ import kotlin.math.min
 class PrintOpts(
     val cols: Int = 1,
     val rows: Int = 1,
-    val scale: String = "fit",     // fit | shrink | actual | p75 | p50
+    val scale: String = "fit",     // fit | shrink | actual | p75 | p50 | c1..c100 (custom percent)
     val vertical: Boolean = false, // fill down first
     val border: Boolean = false
 ) {
@@ -44,7 +44,7 @@ object PrintLayout {
             "shrink" -> min(1f, fit)
             "p75" -> 0.75f
             "p50" -> 0.5f
-            else -> 1f
+            else -> if (scale.startsWith("c")) (scale.drop(1).toIntOrNull() ?: 100).coerceIn(1, 100) / 100f else 1f
         }
         if (multi) f = min(f, fit)   // with several pages per sheet a page never grows beyond its cell
         val w = pw * f
