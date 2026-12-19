@@ -496,7 +496,7 @@ class MainActivity : ComponentActivity() {
 
             val rep = sigReport
             if (showSig && rep != null) {
-                SigDialog(p, rep, hideSigStamp, { setHideSigStamp(it) }) { showSig = false }
+                SigDialog(p, rep, hideSigStamp, { changeHideSigStamp(it) }) { showSig = false }
             }
         }
     }
@@ -862,7 +862,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Switch: hide or show the signature stamp. Re-creates the unlocked copy with the new choice. */
-    private fun setHideSigStamp(hide: Boolean) {
+    private fun changeHideSigStamp(hide: Boolean) {
         if (hide == hideSigStamp) return
         hideSigStamp = hide
         uiPrefs.edit().putBoolean("hide_sig_stamp", hide).apply()
