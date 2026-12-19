@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.webkit.MimeTypeMap
@@ -297,6 +299,13 @@ class MainActivity : ComponentActivity() {
 
     // 0 = hide the signature stamp, 1 = keep the original stamp (yellow "?"), 2 = green tick stamp (only if verified)
     private var sigMode by mutableStateOf(0)
+
+    // print options (the paper size, copies and page range are chosen in Android's own print screen)
+    private var showPrint by mutableStateOf(false)
+    private var printPer by mutableStateOf(1)
+    private var printScale by mutableStateOf("fit")
+    private var printBorder by mutableStateOf(false)
+    private var printVertical by mutableStateOf(false)
     private var currentPassword = ""
     private val uiPrefs by lazy { getSharedPreferences("ui_prefs", MODE_PRIVATE) }
 
@@ -460,6 +469,9 @@ class MainActivity : ComponentActivity() {
                             saveLauncher.launch((docName ?: "document.pdf").substringBeforeLast('.') + "_unlocked.pdf")
                         }
                     }
+                    if (kind == Kind.Pdf) {
+                        Pill("Print", p, Modifier.weight(1f), enabled = phase == Phase.Ready) { showPrint = true }
+                    }
                     if (kind == Kind.Word || kind == Kind.Sheet) {
                         Pill("Edit", p, Modifier.weight(1f), tint = Sky, enabled = phase == Phase.Ready) { startEdit() }
                     }
@@ -493,10 +505,119 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            if (showPrint) {
+                PrintOptionsDialog(
+                    p = p,
+                    per = printPer, onPer = { printPer = it },
+                    scale = printScale, onScale = { printScale = it },
+                    border = printBorder, onBorder = { printBorder = it },
+                    vertical = printVertical, onVertical = { printVertical = it },
+                    onCancel = { showPrint = false },
+                    onPrint = { showPrint = false; startPrint() }
+                )
+            }
+
             val rep = sigReport
             if (showSig && rep != null) {
                 SigDialog(p, rep, sigMode, { changeSigMode(it) }) { showSig = false }
             }
+        }
+    }
+
+    @Composable
+    private fun PrintOptionsDialog(
+        p: Palette,
+        per: Int, onPer: (Int) -> Unit,
+        scale: String, onScale: (String) -> Unit,
+        border: Boolean, onBorder: (Boolean) -> Unit,
+        vertical: Boolean, onVertical: (Boolean) -> Unit,
+        onCancel: () -> Unit,
+        onPrint: () -> Unit
+    ) {
+        val shape = RoundedCornerShape(30.dp)
+        Dialog(
+            onDismissRequest = onCancel,
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                Modifier
+                    .padding(24.dp)
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(p.frost.copy(alpha = 0.97f))
+                    .border(1.dp, p.rim, shape)
+                    .padding(22.dp)
+            ) {
+                Text("Print", p.ink, Title)
+                Spacer(Modifier.height(14.dp))
+                Text("Pages per sheet", p.ink, BodyStrong)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (n in listOf(1, 2, 4, 6, 9)) {
+                        Pill("$n", p, Modifier.weight(1f), tint = if (per == n) Sky else null) { onPer(n) }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Scale", p.ink, BodyStrong)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill("Fit", p, Modifier.weight(1f), tint = if (scale == "fit") Sky else null) { onScale("fit") }
+                    Pill("Shrink", p, Modifier.weight(1.3f), tint = if (scale == "shrink") Sky else null) { onScale("shrink") }
+                    Pill("Actual", p, Modifier.weight(1.3f), tint = if (scale == "actual") Sky else null) { onScale("actual") }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill("75%", p, Modifier.weight(1f), tint = if (scale == "p75") Sky else null) { onScale("p75") }
+                    Pill("50%", p, Modifier.weight(1f), tint = if (scale == "p50") Sky else null) { onScale("p50") }
+                }
+                if (per > 1) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill(
+                            if (border) "Borders: on" else "Borders: off", p, Modifier.weight(1f),
+                            tint = if (border) Sky else null
+                        ) { onBorder(!border) }
+                        Pill(
+                            if (vertical) "Order: down" else "Order: across", p, Modifier.weight(1f),
+                            tint = if (vertical) Sky else null
+                        ) { onVertical(!vertical) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Next, Android’s print screen lets you pick the printer, paper size, copies, page range and orientation, or Save as PDF.",
+                    p.inkSoft, Caption
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Cancel", p, Modifier.weight(1f)) { onCancel() }
+                    Pill("Print", p, Modifier.weight(1.5f), tint = Sky) { onPrint() }
+                }
+            }
+        }
+    }
+
+    /** Opens Android's print screen for the unlocked copy (it carries the chosen signature-stamp style). */
+    private fun startPrint() {
+        val f = unlockedFile
+        if (!f.exists()) { message = "Nothing to print yet"; return }
+        val (cols, rows) = when (printPer) {
+            2 -> 2 to 1
+            4 -> 2 to 2
+            6 -> 3 to 2
+            9 -> 3 to 3
+            else -> 1 to 1
+        }
+        val opts = PrintOpts(cols, rows, printScale, printVertical, printBorder)
+        val name = (docName ?: "document").substringBeforeLast('.')
+        val adapter = if (opts.direct) FilePrintAdapter(f, name) else SheetPrintAdapter(this, f, name, opts)
+        val land = if (opts.perSheet > 1) cols > rows else PrintLayout.firstPageLandscape(f)
+        val size = PrintAttributes.MediaSize.ISO_A4.let { if (land) it.asLandscape() else it }
+        try {
+            val pm = getSystemService(PRINT_SERVICE) as PrintManager
+            pm.print(name, adapter, PrintAttributes.Builder().setMediaSize(size).build())
+        } catch (e: Exception) {
+            message = "Print failed: ${e.message}"
         }
     }
 
