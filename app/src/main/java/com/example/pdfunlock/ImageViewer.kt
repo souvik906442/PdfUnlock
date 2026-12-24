@@ -157,6 +157,7 @@ internal fun ImageViewer(
     rotateBottom: Dp,
     onRotate: () -> Unit,
     onCrop: () -> Unit,
+    onEdit: () -> Unit,
     onSave: (() -> Unit)?
 ) {
     val image = remember(bmp) { bmp.asImageBitmap() }
@@ -209,6 +210,7 @@ internal fun ImageViewer(
         ) {
             val dim = Color(0xCC1A1B3C)
             if (onSave != null) Pill("Save", p, tint = dim, onClick = onSave)
+            Pill("Edit", p, tint = dim, onClick = onEdit)
             Pill("Crop", p, tint = dim, onClick = onCrop)
             Pill("Rotate", p, tint = dim, onClick = onRotate)
         }

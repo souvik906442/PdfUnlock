@@ -2,6 +2,9 @@
 
 package com.example.pdfunlock
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -295,6 +298,11 @@ class MainActivity : ComponentActivity() {
     private var picture by mutableStateOf<Bitmap?>(null)
     private val pictureView = ImageViewState()
     private var cropping by mutableStateOf(false)
+    private var editingPhoto by mutableStateOf(false)
+    private var showGallery by mutableStateOf(false)
+    // the open picture was picked in the gallery, so Back returns there
+    private var fromGallery by mutableStateOf(false)
+    private val galleryState = GalleryState()
     // true after crop or rotate: Save, Share and Convert then use the changed picture
     private var pictureEdited by mutableStateOf(false)
     private var showWallpaper by mutableStateOf(false)
@@ -401,6 +409,7 @@ class MainActivity : ComponentActivity() {
                                 bmp, pictureView, p, bottomInset + 96.dp,
                                 onRotate = { rotatePicture() },
                                 onCrop = { pictureView.reset(); cropping = true },
+                                onEdit = { editingPhoto = true },
                                 onSave = if (pictureEdited) ({ askSavePicture() }) else null
                             )
                         }
@@ -439,6 +448,8 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(22.dp))
                             Pill("Open file", p, tint = Sky) { openLauncher.launch(arrayOf("*/*")) }
+                            Spacer(Modifier.height(12.dp))
+                            Pill("Gallery", p) { showGallery = true }
                         }
                     }
                 }
@@ -540,6 +551,41 @@ class MainActivity : ComponentActivity() {
                         .border(1.dp, p.rim, RoundedCornerShape(50))
                         .padding(horizontal = 18.dp, vertical = 11.dp)
                 ) { Text(msg, p.ink, BodyStrong) }
+            }
+
+            // declared before the gallery and editor, so their own Back handling wins
+            BackHandler(enabled = fromGallery && !cropping && !showGallery && !editingPhoto) { showGallery = true }
+
+            if (showGallery) {
+                // a solid layer that also swallows touches meant for the screen below
+                Box(Modifier.fillMaxSize().wallpaper(p).pointerInput(Unit) { detectTapGestures { } }) {
+                    Gallery(
+                        p, galleryState,
+                        onPick = { uri -> openPdf(uri); fromGallery = true },
+                        onClose = {
+                            showGallery = false
+                            fromGallery = false
+                        }
+                    )
+                }
+            }
+
+            val editable = picture
+            if (editingPhoto && editable != null) {
+                Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+                    PhotoEditor(
+                        editable,
+                        onDone = { result ->
+                            editingPhoto = false
+                            if (result !== editable && picture === editable) {
+                                pictureView.reset()
+                                picture = result
+                                pictureEdited = true
+                            }
+                        },
+                        onCancel = { editingPhoto = false }
+                    )
+                }
             }
 
             if (showWallpaper) {
@@ -941,6 +987,9 @@ class MainActivity : ComponentActivity() {
         pictureView.reset()
         cropping = false
         pictureEdited = false
+        editingPhoto = false
+        showGallery = false
+        fromGallery = false
         if (kind == Kind.Unsupported) {
             hasSaved = false
             phase = Phase.Failed
