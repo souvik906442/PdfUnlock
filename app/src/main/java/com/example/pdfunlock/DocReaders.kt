@@ -8,7 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
-internal enum class Kind { Pdf, Text, Word, Sheet, Slides, Unsupported }
+internal enum class Kind { Pdf, Text, Word, Sheet, Slides, Image, Unsupported }
 
 internal data class DocRun(
     val text: String,
@@ -34,6 +34,8 @@ internal fun detectKind(cr: ContentResolver, uri: Uri, name: String?): Kind {
         "docx", "doc" -> return Kind.Word
         "xls", "xlsx", "xlsm" -> return Kind.Sheet
         "ppt", "pptx" -> return Kind.Slides
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif" -> return Kind.Image
+        "svg", "tif", "tiff" -> return Kind.Unsupported
         "odt", "ods", "odp", "rtf" -> return Kind.Unsupported
     }
     val mime = try { cr.getType(uri) } catch (_: Exception) { null }
@@ -41,6 +43,8 @@ internal fun detectKind(cr: ContentResolver, uri: Uri, name: String?): Kind {
         mime == null -> Kind.Pdf
         mime == "application/pdf" -> Kind.Pdf
         mime.startsWith("text/") -> Kind.Text
+        mime == "image/svg+xml" || mime == "image/tiff" -> Kind.Unsupported
+        mime.startsWith("image/") -> Kind.Image
         mime == DOCX_MIME || mime == "application/msword" -> Kind.Word
         mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
             mime == "application/vnd.ms-excel" -> Kind.Sheet

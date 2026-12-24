@@ -292,6 +292,9 @@ class MainActivity : ComponentActivity() {
     private var docBlocks by mutableStateOf<List<DocBlock>?>(null)
     private var sheets by mutableStateOf<List<Office.Sheet>?>(null)
     private var slideCount by mutableStateOf(0)
+    private var picture by mutableStateOf<Bitmap?>(null)
+    private val pictureView = ImageViewState()
+    private var showWallpaper by mutableStateOf(false)
     private var hasSaved by mutableStateOf(false)
     private var message by mutableStateOf<String?>(null)
     private var sigReport by mutableStateOf<SigReport?>(null)
@@ -332,7 +335,14 @@ class MainActivity : ComponentActivity() {
         PDFBoxResourceLoader.init(applicationContext)
         sigMode = uiPrefs.getInt("sig_mode", if (uiPrefs.getBoolean("hide_sig_stamp", true)) 0 else 1)
         setContent { Screen() }
-        handleIntent(intent)
+        // changing the wallpaper can recreate the screen, so reopen the same file
+        val last = savedInstanceState?.getString("open_uri")
+        if (last != null) openPdf(Uri.parse(last)) else handleIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        sourceUri?.let { outState.putString("open_uri", it.toString()) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -366,6 +376,9 @@ class MainActivity : ComponentActivity() {
                     Kind.Text -> TextViewer(textLines ?: emptyList(), p, contentPad) { message = it }
                     Kind.Word, Kind.Slides -> WordViewer(docBlocks ?: emptyList(), contentPad, p.inkSoft)
                     Kind.Sheet -> SheetViewer(sheets ?: emptyList(), p, contentPad) { message = it }
+                    Kind.Image -> picture?.let { bmp ->
+                        ImageViewer(bmp, pictureView, p, bottomInset + 96.dp) { rotatePicture() }
+                    }
                     else -> {}
                 }
             }
@@ -379,7 +392,7 @@ class MainActivity : ComponentActivity() {
                         Phase.Loading -> {
                             CircularProgressIndicator(color = Sky)
                             Spacer(Modifier.height(16.dp))
-                            Text("Unlocking…", p.inkSoft, Body)
+                            Text(if (kind == Kind.Pdf) "Unlocking…" else "Opening…", p.inkSoft, Body)
                         }
                         Phase.Locked -> {
                             Text("This PDF is locked", p.ink, Headline.copy(fontSize = 26.sp), textAlign = TextAlign.Center)
@@ -395,7 +408,7 @@ class MainActivity : ComponentActivity() {
                             Text("PDF Unlock", p.ink, Headline)
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "Unlock a password-protected PDF and save a copy without the password. Word, Excel, PowerPoint and text files open too.",
+                                "Unlock a password-protected PDF and save a copy without the password. Pictures, Word, Excel, PowerPoint and text files open too.",
                                 p.inkSoft, Body, textAlign = TextAlign.Center
                             )
                             Spacer(Modifier.height(22.dp))
@@ -436,9 +449,10 @@ class MainActivity : ComponentActivity() {
                             Kind.Word -> "Word document · tap Edit to change the text"
                             Kind.Sheet -> "Excel · ${sheets?.size ?: 0} sheet(s) · tap a cell to copy, long-press for the row · Edit to change values"
                             Kind.Slides -> "PowerPoint · $slideCount slides · text only"
+                            Kind.Image -> "Picture · pinch or double-tap to zoom"
                             else -> ""
                         }
-                        Phase.Loading -> "Unlocking…"
+                        Phase.Loading -> if (kind == Kind.Pdf) "Unlocking…" else "Opening…"
                         Phase.Locked -> "Locked"
                         else -> "Couldn’t open"
                     }
@@ -475,6 +489,11 @@ class MainActivity : ComponentActivity() {
                     if (kind == Kind.Word || kind == Kind.Sheet) {
                         Pill("Edit", p, Modifier.weight(1f), tint = Sky, enabled = phase == Phase.Ready) { startEdit() }
                     }
+                    if (kind == Kind.Image) {
+                        Pill("Wallpaper", p, Modifier.weight(1.6f), tint = Sky, enabled = phase == Phase.Ready) {
+                            showWallpaper = true
+                        }
+                    }
                     Pill("Convert", p, Modifier.weight(1.2f), enabled = phase == Phase.Ready) {
                         shareFile("com.example.converter")
                     }
@@ -495,6 +514,10 @@ class MainActivity : ComponentActivity() {
                         .border(1.dp, p.rim, RoundedCornerShape(50))
                         .padding(horizontal = 18.dp, vertical = 11.dp)
                 ) { Text(msg, p.ink, BodyStrong) }
+            }
+
+            if (showWallpaper) {
+                WallpaperDialog(p, onPick = { applyWallpaper(it) }) { showWallpaper = false }
             }
 
             if (askPassword) {
@@ -887,6 +910,9 @@ class MainActivity : ComponentActivity() {
         docBlocks = null
         sheets = null
         slideCount = 0
+        picture = null
+        showWallpaper = false
+        pictureView.reset()
         if (kind == Kind.Unsupported) {
             hasSaved = false
             phase = Phase.Failed
@@ -916,6 +942,7 @@ class MainActivity : ComponentActivity() {
                 runCatching {
                     contentResolver.openInputStream(uri)!!.use { input ->
                         when (k) {
+                            Kind.Image -> picture = loadImage(contentResolver, uri)
                             Kind.Text -> textLines = readTextLines(input)
                             Kind.Sheet -> sheets = Office.readSheets(input)
                             Kind.Slides -> {
@@ -1040,6 +1067,28 @@ class MainActivity : ComponentActivity() {
             else -> "Green tick stamp"
         }
         tryUnlock(currentPassword, fromUser = false)
+    }
+
+    private fun rotatePicture() {
+        val old = picture ?: return
+        lifecycleScope.launch {
+            val turned = withContext(Dispatchers.Default) { runCatching { rotate90(old) }.getOrNull() }
+            if (turned != null && picture === old) {
+                pictureView.reset()
+                picture = turned
+            }
+        }
+    }
+
+    private fun applyWallpaper(which: Int) {
+        showWallpaper = false
+        val bmp = picture ?: return
+        message = "Setting wallpaper…"
+        lifecycleScope.launch {
+            message = withContext(Dispatchers.IO) {
+                putWallpaper(applicationContext, bmp, pictureView, which)
+            }
+        }
     }
 
     private fun showPages() {
