@@ -1,5 +1,9 @@
 package com.example.pdfunlock
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -41,11 +45,28 @@ internal fun ZoomableColumn(
     key: Any?,
     contentPadding: PaddingValues,
     spacing: Dp,
+    target: Match? = null,
     content: LazyListScope.() -> Unit
 ) {
     val listState = rememberLazyListState()
     var zoom by remember(key) { mutableFloatStateOf(1f) }
     var tx by remember(key) { mutableFloatStateOf(0f) }
+    var width by remember { mutableFloatStateOf(0f) }
+    val side = with(LocalDensity.current) { 12.dp.toPx() }
+
+    // bring a search result into view: about a third down the screen, and inside it sideways
+    LaunchedEffect(target?.page, target?.boxes) {
+        val match = target ?: return@LaunchedEffect
+        val box = match.boxes.first()
+        val pageWidth = width - 2 * side
+        val inPage = box.t * pageWidth * match.ratio
+        val viewport = listState.layoutInfo.viewportSize.height
+        listState.scrollToItem(match.page, (inPage - viewport / 3f).toInt())
+        if (zoom > 1f) {
+            val x = side + (box.l + box.r) / 2 * pageWidth
+            tx = (width / 2 - x * zoom).coerceIn(width * (1f - zoom), 0f)
+        }
+    }
 
     /** Zoom to [newZoomRaw] keeping the point (cx, cy) fixed on screen, then move by (panX, panY). */
     fun applyTransform(newZoomRaw: Float, cx: Float, cy: Float, panX: Float, panY: Float, width: Float) {
@@ -64,6 +85,7 @@ internal fun ZoomableColumn(
         Modifier
             .fillMaxSize()
             .clipToBounds()
+            .onSizeChanged { width = it.width.toFloat() }
             .pointerInput(key) {
                 detectTapGestures(onDoubleTap = { pos ->
                     val target = if (zoom > 1.05f) 1f else 2.5f

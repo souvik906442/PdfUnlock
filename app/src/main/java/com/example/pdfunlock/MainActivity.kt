@@ -2,6 +2,7 @@
 
 package com.example.pdfunlock
 
+import androidx.compose.ui.draw.drawWithContent
 import androidx.activity.result.IntentSenderRequest
 import android.provider.MediaStore
 import android.provider.DocumentsContract
@@ -310,6 +311,7 @@ class MainActivity : ComponentActivity() {
     // the open picture was picked in the gallery, so Back returns there
     private var fromGallery by mutableStateOf(false)
     private val galleryState = GalleryState()
+    private val search = PdfSearchState()
     // files waiting for the delete to be confirmed
     private var pendingDelete: List<Uri> = emptyList()
     private var confirmDelete by mutableStateOf<List<Uri>?>(null)
@@ -413,7 +415,9 @@ class MainActivity : ComponentActivity() {
             if (phase == Phase.Ready) {
                 when (kind) {
                     Kind.Pdf -> if (doc != null) {
-                        ZoomableColumn(doc, contentPad, 10.dp) {
+                        PdfSearchWork(doc, unlockedFile, search)
+                        val found = if (search.open) search.matches.getOrNull(search.current) else null
+                        ZoomableColumn(doc, contentPad, 10.dp, found) {
                             items(doc.count) { i -> PageView(doc, i) }
                         }
                     }
@@ -478,7 +482,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (phase != Phase.Empty) {
+            // while searching, the search controls replace both bars
+            val searching = search.open && phase == Phase.Ready && kind == Kind.Pdf
+            if (searching) SearchControls(p, search, topInset, 16.dp)
+
+            if (phase != Phase.Empty && !searching) {
                 // floating top bar
                 Column(
                     Modifier
@@ -500,6 +508,12 @@ class MainActivity : ComponentActivity() {
                         if (rep != null && phase == Phase.Ready && kind == Kind.Pdf) {
                             Spacer(Modifier.width(10.dp))
                             SigBadge(rep.level) { showSig = true }
+                        }
+                        if (kind == Kind.Pdf && phase == Phase.Ready) {
+                            Text(
+                                "Search", p.ink, BodyStrong,
+                                modifier = Modifier.clickable { search.open = true }.padding(start = 14.dp)
+                            )
                         }
                         val current = sourceUri
                         if (current != null && phase != Phase.Loading) {
@@ -586,6 +600,8 @@ class MainActivity : ComponentActivity() {
 
             // declared before the gallery and editor, so their own Back handling wins
             BackHandler(enabled = fromGallery && !cropping && !showGallery && !editingPhoto) { showGallery = true }
+
+            BackHandler(enabled = search.open && !showGallery) { search.open = false }
 
             if (showGallery) {
                 // a solid layer that also swallows touches meant for the screen below
@@ -911,6 +927,23 @@ class MainActivity : ComponentActivity() {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.White)
+                .drawWithContent {
+                    drawContent()
+                    if (search.open) {
+                        search.matches.forEachIndexed { n, match ->
+                            if (match.page == index) {
+                                val shade = if (n == search.current) Color(0x99FF8F00) else Color(0x66FFEB3B)
+                                for (box in match.boxes) {
+                                    drawRect(
+                                        shade,
+                                        Offset(box.l * size.width, box.t * size.height),
+                                        androidx.compose.ui.geometry.Size((box.r - box.l) * size.width, (box.b - box.t) * size.height)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 .then(if (bmp == null) Modifier.aspectRatio(0.707f) else Modifier)
         ) {
             bmp?.let {
@@ -1020,6 +1053,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openPdf(uri: Uri) {
+        search.reset()
         sourceUri = uri
         docName = queryName(uri) ?: "document.pdf"
         pages?.close()
@@ -1338,6 +1372,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closeFile() {
+        search.reset()
         sourceUri = null
         docName = null
         pages?.close()

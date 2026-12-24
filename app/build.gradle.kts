@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.pdfunlock"
         minSdk = 24
         targetSdk = 35
-        versionCode = 15
-        versionName = "2.13"
+        versionCode = 17
+        versionName = "2.15"
     }
 
     buildTypes {
