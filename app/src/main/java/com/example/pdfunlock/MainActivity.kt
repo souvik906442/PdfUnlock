@@ -294,6 +294,9 @@ class MainActivity : ComponentActivity() {
     private var slideCount by mutableStateOf(0)
     private var picture by mutableStateOf<Bitmap?>(null)
     private val pictureView = ImageViewState()
+    private var cropping by mutableStateOf(false)
+    // true after crop or rotate: Save, Share and Convert then use the changed picture
+    private var pictureEdited by mutableStateOf(false)
     private var showWallpaper by mutableStateOf(false)
     private var hasSaved by mutableStateOf(false)
     private var message by mutableStateOf<String?>(null)
@@ -320,6 +323,16 @@ class MainActivity : ComponentActivity() {
     private val saveLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
             if (uri != null) saveTo(uri)
+        }
+
+    private val saveJpegLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
+            if (uri != null) savePicture(uri, Bitmap.CompressFormat.JPEG)
+        }
+
+    private val savePngLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+            if (uri != null) savePicture(uri, Bitmap.CompressFormat.PNG)
         }
 
     // After editing, the saved copy is opened here
@@ -377,7 +390,20 @@ class MainActivity : ComponentActivity() {
                     Kind.Word, Kind.Slides -> WordViewer(docBlocks ?: emptyList(), contentPad, p.inkSoft)
                     Kind.Sheet -> SheetViewer(sheets ?: emptyList(), p, contentPad) { message = it }
                     Kind.Image -> picture?.let { bmp ->
-                        ImageViewer(bmp, pictureView, p, bottomInset + 96.dp) { rotatePicture() }
+                        if (cropping) {
+                            CropViewer(
+                                bmp, p, topInset + 84.dp, bottomInset + 96.dp,
+                                onDone = { cropPicture(it) },
+                                onCancel = { cropping = false }
+                            )
+                        } else {
+                            ImageViewer(
+                                bmp, pictureView, p, bottomInset + 96.dp,
+                                onRotate = { rotatePicture() },
+                                onCrop = { pictureView.reset(); cropping = true },
+                                onSave = if (pictureEdited) ({ askSavePicture() }) else null
+                            )
+                        }
                     }
                     else -> {}
                 }
@@ -913,6 +939,8 @@ class MainActivity : ComponentActivity() {
         picture = null
         showWallpaper = false
         pictureView.reset()
+        cropping = false
+        pictureEdited = false
         if (kind == Kind.Unsupported) {
             hasSaved = false
             phase = Phase.Failed
@@ -1076,6 +1104,51 @@ class MainActivity : ComponentActivity() {
             if (turned != null && picture === old) {
                 pictureView.reset()
                 picture = turned
+                pictureEdited = true
+            }
+        }
+    }
+
+    private fun cropPicture(box: CropBox) {
+        cropping = false
+        val old = picture ?: return
+        if (box == CropBox()) return
+        lifecycleScope.launch {
+            val cut = withContext(Dispatchers.Default) { runCatching { crop(old, box) }.getOrNull() }
+            if (cut == null) {
+                message = "Couldn’t crop this picture"
+            } else if (picture === old) {
+                pictureView.reset()
+                picture = cut
+                pictureEdited = true
+            }
+        }
+    }
+
+    /** PNG, WebP and GIF are saved as PNG to keep transparency, everything else as JPEG. */
+    private fun savesAsPng(): Boolean =
+        docName?.substringAfterLast('.', "")?.lowercase() in setOf("png", "webp", "gif")
+
+    private fun editedName(): String =
+        (docName ?: "picture").substringBeforeLast('.') + "_edited." + if (savesAsPng()) "png" else "jpg"
+
+    private fun askSavePicture() {
+        if (savesAsPng()) savePngLauncher.launch(editedName())
+        else saveJpegLauncher.launch(editedName())
+    }
+
+    private fun savePicture(uri: Uri, format: Bitmap.CompressFormat) {
+        val bmp = picture ?: return
+        lifecycleScope.launch {
+            message = withContext(Dispatchers.IO) {
+                try {
+                    contentResolver.openOutputStream(uri)!!.use { out ->
+                        check(bmp.compress(format, 95, out))
+                    }
+                    "Saved"
+                } catch (e: Exception) {
+                    "Save failed: ${e.message}"
+                }
             }
         }
     }
@@ -1141,6 +1214,7 @@ class MainActivity : ComponentActivity() {
 
     /** Sends the open file (the unlocked copy for a PDF) to any app: WhatsApp, Gmail, Drive, Bluetooth... */
     private fun shareFile(targetPackage: String? = null) {
+        val edited = if (kind == Kind.Image && pictureEdited) picture else null
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1148,10 +1222,14 @@ class MainActivity : ComponentActivity() {
                     dir.listFiles()?.forEach { it.delete() }
                     val base = docName ?: "document"
                     val outName =
-                        if (kind == Kind.Pdf) base.substringBeforeLast('.') + "_unlocked.pdf" else base
+                        if (kind == Kind.Pdf) base.substringBeforeLast('.') + "_unlocked.pdf"
+                        else if (edited != null) editedName() else base
                     val f = File(dir, outName.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
                     if (kind == Kind.Pdf) {
                         unlockedFile.copyTo(f, overwrite = true)
+                    } else if (edited != null) {
+                        val format = if (savesAsPng()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                        f.outputStream().use { check(edited.compress(format, 95, it)) }
                     } else {
                         contentResolver.openInputStream(sourceUri!!)!!.use { input ->
                             f.outputStream().use { input.copyTo(it) }

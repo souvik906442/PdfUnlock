@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -154,7 +155,9 @@ internal fun ImageViewer(
     state: ImageViewState,
     p: Palette,
     rotateBottom: Dp,
-    onRotate: () -> Unit
+    onRotate: () -> Unit,
+    onCrop: () -> Unit,
+    onSave: (() -> Unit)?
 ) {
     val image = remember(bmp) { bmp.asImageBitmap() }
 
@@ -200,12 +203,15 @@ internal fun ImageViewer(
                 }
             )
         }
-        Pill(
-            "Rotate", p,
+        Row(
             Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = rotateBottom),
-            tint = Color(0xCC1A1B3C),
-            onClick = onRotate
-        )
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val dim = Color(0xCC1A1B3C)
+            if (onSave != null) Pill("Save", p, tint = dim, onClick = onSave)
+            Pill("Crop", p, tint = dim, onClick = onCrop)
+            Pill("Rotate", p, tint = dim, onClick = onRotate)
+        }
     }
 }
 
