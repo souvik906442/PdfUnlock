@@ -1,5 +1,9 @@
 package com.example.pdfunlock
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import android.Manifest
 import android.content.ContentResolver
 import android.content.ContentUris
@@ -64,6 +68,9 @@ internal class Photo(val id: Long, val album: Long, val albumName: String) {
 /** Which album is open; kept by the activity so that Back from a picture returns to the same place. */
 internal class GalleryState {
     var album by mutableStateOf<Long?>(null)
+    var selected by mutableStateOf<Set<Long>>(emptySet())
+    // raised after a delete so the list is read again
+    var version by mutableStateOf(0)
 }
 
 private val thumbs = object : LruCache<Long, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
@@ -125,8 +132,15 @@ private fun PhotoThumb(photo: Photo, modifier: Modifier) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun Gallery(p: Palette, state: GalleryState, onPick: (Uri) -> Unit, onClose: () -> Unit) {
+internal fun Gallery(
+    p: Palette,
+    state: GalleryState,
+    onPick: (Uri) -> Unit,
+    onDelete: (List<Uri>) -> Unit,
+    onClose: () -> Unit
+) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(allowed(context)) }
     var reload by remember { mutableStateOf(0) }
@@ -140,7 +154,7 @@ internal fun Gallery(p: Palette, state: GalleryState, onPick: (Uri) -> Unit, onC
         reload++
         onPauseOrDispose { }
     }
-    val photos by produceState<List<Photo>?>(null, granted, reload) {
+    val photos by produceState<List<Photo>?>(null, granted, reload, state.version) {
         if (granted) {
             value = withContext(Dispatchers.IO) {
                 runCatching { queryPhotos(context.contentResolver) }.getOrDefault(emptyList())
@@ -152,18 +166,29 @@ internal fun Gallery(p: Palette, state: GalleryState, onPick: (Uri) -> Unit, onC
     }
     val open = state.album?.let { id -> albums.firstOrNull { it[0].album == id } }
     fun back() {
-        if (open != null) state.album = null else onClose()
+        if (state.selected.isNotEmpty()) state.selected = emptySet()
+        else if (open != null) state.album = null
+        else onClose()
     }
     BackHandler { back() }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                open?.get(0)?.albumName ?: "Albums", color = p.ink, fontSize = 26.sp,
+                if (state.selected.isNotEmpty()) "${state.selected.size} selected"
+                else open?.get(0)?.albumName ?: "Albums", color = p.ink, fontSize = 26.sp,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 4.dp)
             )
-            Pill("Back", p) { back() }
+            if (open != null && state.selected.isNotEmpty()) {
+                Pill("Delete", p, tint = Color(0xFFD32F2F)) {
+                    onDelete(open.filter { it.id in state.selected }.map { it.uri })
+                }
+                Spacer(Modifier.width(8.dp))
+                Pill("Cancel", p) { back() }
+            } else {
+                Pill("Back", p) { back() }
+            }
         }
         val list = photos
         when {
@@ -199,7 +224,27 @@ internal fun Gallery(p: Palette, state: GalleryState, onPick: (Uri) -> Unit, onC
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 items(open, key = { it.id }) { photo ->
-                    PhotoThumb(photo, Modifier.fillMaxWidth().aspectRatio(1f).clickable { onPick(photo.uri) })
+                    // long press starts selecting, then a tap adds or removes
+                    val chosen = photo.id in state.selected
+                    fun toggle() {
+                        state.selected = if (photo.id in state.selected) state.selected - photo.id
+                        else state.selected + photo.id
+                    }
+                    Box(
+                        Modifier.combinedClickable(
+                            onClick = { if (state.selected.isEmpty()) onPick(photo.uri) else toggle() },
+                            onLongClick = { toggle() }
+                        )
+                    ) {
+                        PhotoThumb(photo, Modifier.fillMaxWidth().aspectRatio(1f))
+                        if (chosen) {
+                            Box(Modifier.matchParentSize().background(Color(0x660A84FF)))
+                            Text(
+                                "✓", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

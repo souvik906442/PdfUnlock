@@ -8,7 +8,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +45,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -64,7 +67,8 @@ import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private const val PREVIEW_SIDE = 1280
+private const val PREVIEW_SIDE = 2048
+private const val MAX_ZOOM = 6f
 private val COLORS = listOf(
     0xFFFFFFFF, 0xFF000000, 0xFFE53935, 0xFFFB8C00, 0xFFFDD835, 0xFF43A047, 0xFF1E88E5, 0xFF8E24AA
 ).map { it.toInt() }
@@ -105,6 +109,9 @@ internal fun PhotoEditor(bmp: Bitmap, onDone: (Bitmap) -> Unit, onCancel: () -> 
     var brush by remember { mutableFloatStateOf(0.012f) }
     var selected by remember { mutableIntStateOf(-1) }
     var typing by remember { mutableStateOf(false) }
+    // two-finger zoom; only changes the view, not the picture
+    var zoom by remember(bmp) { mutableFloatStateOf(1f) }
+    var pan by remember(bmp) { mutableStateOf(Offset.Zero) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -159,11 +166,12 @@ internal fun PhotoEditor(bmp: Bitmap, onDone: (Bitmap) -> Unit, onCancel: () -> 
                 val fw = small.width + l + r
                 val fh = small.height + t + b
                 val k = minOf(area.width / fw, area.height / fh)
+                val z = k * zoom
                 val outer = Rect(
-                    Offset((area.width - fw * k) / 2, (area.height - fh * k) / 2), Size(fw * k, fh * k)
+                    Offset((area.width - fw * z) / 2, (area.height - fh * z) / 2) + pan, Size(fw * z, fh * z)
                 )
                 val inner = Rect(
-                    Offset(outer.left + l * k, outer.top + t * k), Size(small.width * k, small.height * k)
+                    Offset(outer.left + l * z, outer.top + t * z), Size(small.width * z, small.height * z)
                 )
                 return outer to inner
             }
@@ -171,47 +179,85 @@ internal fun PhotoEditor(bmp: Bitmap, onDone: (Bitmap) -> Unit, onCancel: () -> 
             Canvas(
                 Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .padding(horizontal = 24.dp)
                     .pointerInput(bmp, tool) {
-                        if (tool != Tool.Draw && tool != Tool.Write) return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown()
-                            val img = rects(Size(size.width.toFloat(), size.height.toFloat())).second
+                            val area = Size(size.width.toFloat(), size.height.toFloat())
+                            val img = rects(area).second
                             fun fx(o: Offset) = ((o.x - img.left) / img.width).coerceIn(0f, 1f)
                             fun fy(o: Offset) = ((o.y - img.top) / img.height).coerceIn(0f, 1f)
-                            if (tool == Tool.Draw) {
-                                if (!img.contains(down.position)) return@awaitEachGesture
-                                live = listOf(fx(down.position), fy(down.position))
-                                drag(down.id) {
-                                    live = live + fx(it.position) + fy(it.position)
-                                    it.consume()
-                                }
-                                val now = history.present
-                                commit(now.copy(strokes = now.strokes + Stroke2(live, color, brush)))
-                                live = emptyList()
-                            } else {
-                                val texts = history.present.texts
+
+                            val drawing = tool == Tool.Draw && img.contains(down.position)
+                            if (drawing) live = listOf(fx(down.position), fy(down.position))
+
+                            // in the Text tool, the text under the finger is picked up
+                            val texts = history.present.texts
+                            var held = -1
+                            if (tool == Tool.Write) {
                                 fun distance(t: TextItem) = hypot(
                                     img.left + t.x * img.width - down.position.x,
                                     img.top + t.y * img.height - down.position.y
                                 )
-                                val i = texts.indices.minByOrNull { distance(texts[it]) } ?: return@awaitEachGesture
-                                if (distance(texts[i]) > 80.dp.toPx()) return@awaitEachGesture
-                                selected = i
-                                val dx = texts[i].x - fx(down.position)
-                                val dy = texts[i].y - fy(down.position)
-                                drag(down.id) {
-                                    val moved = texts[i].copy(
-                                        x = (fx(it.position) + dx).coerceIn(0f, 1f),
-                                        y = (fy(it.position) + dy).coerceIn(0f, 1f)
-                                    )
-                                    draft = history.present.copy(
-                                        texts = texts.mapIndexed { n, t -> if (n == i) moved else t }
-                                    )
-                                    it.consume()
+                                val i = texts.indices.minByOrNull { distance(texts[it]) }
+                                if (i != null && distance(texts[i]) <= 80.dp.toPx()) {
+                                    held = i
+                                    selected = i
                                 }
-                                release()
                             }
+
+                            var zooming = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val fingers = event.changes.count { it.pressed }
+                                if (fingers == 0) break
+                                if (fingers > 1) {
+                                    if (!zooming) {
+                                        // a second finger means zoom: drop the half-made line or move
+                                        zooming = true
+                                        live = emptyList()
+                                        draft = null
+                                    }
+                                    val centre = Offset(area.width / 2, area.height / 2)
+                                    val at = event.calculateCentroid(useCurrent = false)
+                                    if (at != Offset.Unspecified) {
+                                        val next = (zoom * event.calculateZoom()).coerceIn(1f, MAX_ZOOM)
+                                        val c = at - centre
+                                        val moved = c - (c - pan) * (next / zoom) + event.calculatePan()
+                                        zoom = next
+                                        val outer = rects(area).first
+                                        val mx = maxOf(0f, (outer.width - area.width) / 2)
+                                        val my = maxOf(0f, (outer.height - area.height) / 2)
+                                        pan = Offset(moved.x.coerceIn(-mx, mx), moved.y.coerceIn(-my, my))
+                                    }
+                                } else if (!zooming) {
+                                    val finger = event.changes.firstOrNull { it.id == down.id && it.pressed }
+                                    if (finger != null && drawing) {
+                                        live = live + fx(finger.position) + fy(finger.position)
+                                    } else if (finger != null && held >= 0 && finger.position != down.position) {
+                                        val moved = texts[held].copy(
+                                            x = (texts[held].x + (finger.position.x - down.position.x) / img.width).coerceIn(0f, 1f),
+                                            y = (texts[held].y + (finger.position.y - down.position.y) / img.height).coerceIn(0f, 1f)
+                                        )
+                                        draft = history.present.copy(
+                                            texts = texts.mapIndexed { n, t -> if (n == held) moved else t }
+                                        )
+                                    }
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+
+                            if (!zooming) {
+                                if (drawing) {
+                                    val now = history.present
+                                    // divided by zoom: zoomed in, the pen draws finer lines
+                                    commit(now.copy(strokes = now.strokes + Stroke2(live, color, brush / zoom)))
+                                } else if (held >= 0) {
+                                    release()
+                                }
+                            }
+                            live = emptyList()
                         }
                     }
             ) {
@@ -232,10 +278,16 @@ internal fun PhotoEditor(bmp: Bitmap, onDone: (Bitmap) -> Unit, onCancel: () -> 
                     drawPath(
                         path, Color(color),
                         style = Stroke(
-                            brush * minOf(inner.width, inner.height),
+                            brush / zoom * minOf(inner.width, inner.height),
                             cap = StrokeCap.Round, join = StrokeJoin.Round
                         )
                     )
+                }
+            }
+            if (zoom > 1.01f) {
+                Pill("Reset zoom", p, Modifier.align(Alignment.TopEnd).padding(end = 12.dp)) {
+                    zoom = 1f
+                    pan = Offset.Zero
                 }
             }
             if (saving) CircularProgressIndicator(color = Color.White)

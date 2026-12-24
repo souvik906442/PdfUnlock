@@ -2,6 +2,13 @@
 
 package com.example.pdfunlock
 
+import androidx.activity.result.IntentSenderRequest
+import android.provider.MediaStore
+import android.provider.DocumentsContract
+import android.content.pm.PackageManager
+import android.content.IntentSender
+import android.app.RecoverableSecurityException
+import android.Manifest
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.activity.compose.BackHandler
@@ -303,6 +310,22 @@ class MainActivity : ComponentActivity() {
     // the open picture was picked in the gallery, so Back returns there
     private var fromGallery by mutableStateOf(false)
     private val galleryState = GalleryState()
+    // files waiting for the delete to be confirmed
+    private var pendingDelete: List<Uri> = emptyList()
+    private var confirmDelete by mutableStateOf<List<Uri>?>(null)
+
+    // Android's own confirmation screen (media files, Android 10 and newer)
+    private val deleteRequest =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+            if (r.resultCode != RESULT_OK) return@registerForActivityResult
+            // Android 11+ has already deleted them; Android 10 only granted access, so try again
+            if (Build.VERSION.SDK_INT >= 30) afterDelete(pendingDelete) else runDelete(pendingDelete)
+        }
+
+    private val writePermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            if (ok) runDelete(pendingDelete) else message = "Storage permission is needed to delete"
+        }
     // true after crop or rotate: Save, Share and Convert then use the changed picture
     private var pictureEdited by mutableStateOf(false)
     private var showWallpaper by mutableStateOf(false)
@@ -478,6 +501,14 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.width(10.dp))
                             SigBadge(rep.level) { showSig = true }
                         }
+                        val current = sourceUri
+                        if (current != null && phase != Phase.Loading) {
+                            // kept small so the top bar does not grow
+                            Text(
+                                "Delete", Color(0xFFFF5A52), BodyStrong,
+                                modifier = Modifier.clickable { requestDelete(listOf(current)) }.padding(start = 14.dp)
+                            )
+                        }
                     }
                     val sub = when (phase) {
                         Phase.Ready -> when (kind) {
@@ -562,6 +593,7 @@ class MainActivity : ComponentActivity() {
                     Gallery(
                         p, galleryState,
                         onPick = { uri -> openPdf(uri); fromGallery = true },
+                        onDelete = { requestDelete(it) },
                         onClose = {
                             showGallery = false
                             fromGallery = false
@@ -586,6 +618,25 @@ class MainActivity : ComponentActivity() {
                         onCancel = { editingPhoto = false }
                     )
                 }
+            }
+
+            confirmDelete?.let { list ->
+                val name = if (list.size == 1 && list[0] == sourceUri) docName ?: "this file" else "${list.size} file(s)"
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmDelete = null },
+                    title = { androidx.compose.material3.Text("Delete $name?") },
+                    text = { androidx.compose.material3.Text("This can’t be undone.") },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = { confirmDelete = null; deleteConfirmed(list) }) {
+                            androidx.compose.material3.Text("Delete")
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { confirmDelete = null }) {
+                            androidx.compose.material3.Text("Cancel")
+                        }
+                    }
+                )
             }
 
             if (showWallpaper) {
@@ -1211,6 +1262,100 @@ class MainActivity : ComponentActivity() {
                 putWallpaper(applicationContext, bmp, pictureView, which)
             }
         }
+    }
+
+    /** Deletes real files, always after a confirmation. */
+    private fun requestDelete(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val media = uris.all { it.authority == MediaStore.AUTHORITY }
+        if (media && Build.VERSION.SDK_INT >= 30) {
+            pendingDelete = uris
+            try {
+                val ask = MediaStore.createDeleteRequest(contentResolver, uris)
+                deleteRequest.launch(IntentSenderRequest.Builder(ask.intentSender).build())
+            } catch (e: Exception) {
+                message = "Delete failed: ${e.message}"
+            }
+        } else if (media || uris.all { DocumentsContract.isDocumentUri(this, it) }) {
+            confirmDelete = uris
+        } else {
+            message = "Shared by another app, delete it from there"
+        }
+    }
+
+    private fun deleteConfirmed(uris: List<Uri>) {
+        pendingDelete = uris
+        if (Build.VERSION.SDK_INT < 29 && uris.all { it.authority == MediaStore.AUTHORITY } &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            runDelete(uris)
+        }
+    }
+
+    private fun runDelete(uris: List<Uri>) {
+        lifecycleScope.launch {
+            val done = ArrayList<Uri>()
+            var ask: IntentSender? = null
+            var error: String? = null
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    try {
+                        val ok = if (DocumentsContract.isDocumentUri(this@MainActivity, uri)) {
+                            DocumentsContract.deleteDocument(contentResolver, uri)
+                        } else {
+                            contentResolver.delete(uri, null, null) > 0
+                        }
+                        if (ok) done.add(uri) else error = "Couldn’t delete"
+                    } catch (e: Exception) {
+                        if (Build.VERSION.SDK_INT >= 29 && e is RecoverableSecurityException) {
+                            ask = e.userAction.actionIntent.intentSender
+                            break
+                        }
+                        error = "This file can’t be deleted from here"
+                    }
+                }
+            }
+            if (done.isNotEmpty()) afterDelete(done)
+            error?.let { message = it }
+            ask?.let {
+                pendingDelete = uris - done.toSet()
+                deleteRequest.launch(IntentSenderRequest.Builder(it).build())
+            }
+        }
+    }
+
+    private fun afterDelete(uris: List<Uri>) {
+        message = "Deleted"
+        galleryState.selected = emptySet()
+        galleryState.version++
+        if (sourceUri in uris) {
+            val back = fromGallery
+            closeFile()
+            showGallery = back || showGallery
+        }
+    }
+
+    private fun closeFile() {
+        sourceUri = null
+        docName = null
+        pages?.close()
+        pages = null
+        unlockedFile.delete()
+        picture = null
+        textLines = null
+        docBlocks = null
+        sheets = null
+        sigReport = null
+        showSig = false
+        cropping = false
+        editingPhoto = false
+        pictureEdited = false
+        fromGallery = false
+        hasSaved = false
+        kind = Kind.Pdf
+        phase = Phase.Empty
     }
 
     private fun showPages() {
