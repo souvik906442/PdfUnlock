@@ -39,7 +39,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +83,11 @@ internal class PdfSearchState {
     }
 }
 
-private class Collector : PDFTextStripper() {
+private class Collector(private val fonts: HashMap<COSDictionary, Map<Int, String>>) : PDFTextStripper() {
+    // every glyph as drawn, used instead of the normal text when the page has Bengali
+    val glyphs = ArrayList<Glyph>()
+    var bengali = false
+
     val text = StringBuilder()
     val boxes = ArrayList<TextBox?>()
     var width = 1f
@@ -89,6 +95,28 @@ private class Collector : PDFTextStripper() {
 
     init {
         sortByPosition = true
+    }
+
+    /** The glyph's letters according to the embedded font, for Bengali fonts only. */
+    private fun fromFont(p: TextPosition): String? = runCatching {
+        val font = p.font as? PDType0Font ?: return null
+        val letters = fonts.getOrPut(font.cosObject) {
+            runCatching {
+                val map = glyphLetters(font.fontDescriptor.fontFile2.toByteArray())
+                if (map.values.any { it[0] in '\u0980'..'\u09FF' }) map else emptyMap()
+            }.getOrDefault(emptyMap())
+        }
+        letters[font.codeToGID(p.characterCodes[0])]
+    }.getOrNull()
+
+    override fun processTextPosition(text: TextPosition) {
+        val fixed = fromFont(text)
+        if (fixed != null) bengali = true
+        val letters = fixed ?: text.unicode
+        if (letters != null) {
+            glyphs.add(Glyph(letters, text.xDirAdj, text.yDirAdj, text.widthDirAdj, maxOf(text.fontSizeInPt, 3f)))
+        }
+        super.processTextPosition(text)
     }
 
     private fun space() {
@@ -124,17 +152,20 @@ private class Collector : PDFTextStripper() {
 private suspend fun readText(file: File, state: PdfSearchState) {
     withContext(Dispatchers.IO) {
         PDDocument.load(file).use { doc ->
+            val fonts = HashMap<COSDictionary, Map<Int, String>>()
             for (i in state.pages.size until doc.numberOfPages) {
                 coroutineContext.ensureActive()
                 val page = doc.getPage(i)
                 val turned = page.rotation % 180 != 0
-                val strip = Collector()
+                val strip = Collector(fonts)
                 strip.width = if (turned) page.cropBox.height else page.cropBox.width
                 strip.height = if (turned) page.cropBox.width else page.cropBox.height
                 strip.startPage = i + 1
                 strip.endPage = i + 1
                 strip.getText(doc)
-                val result = PageText(strip.text.toString(), strip.boxes, strip.height / strip.width)
+                val result =
+                    if (strip.bengali) banglaPage(strip.glyphs, strip.width, strip.height)
+                    else PageText(strip.text.toString(), strip.boxes, strip.height / strip.width)
                 withContext(Dispatchers.Main) { state.pages.add(result) }
             }
         }
