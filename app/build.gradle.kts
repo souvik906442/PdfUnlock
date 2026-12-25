@@ -16,8 +16,8 @@ android {
         targetSdk = 35
         // phones only; leaving out x86 keeps the OCR library small
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
-        versionCode = 22
-        versionName = "2.20"
+        versionCode = 23
+        versionName = "2.21"
     }
 
     buildTypes {

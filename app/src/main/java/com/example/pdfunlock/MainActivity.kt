@@ -1142,6 +1142,11 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 try {
+                    // nothing to unlock or remove: a plain copy is enough and takes a moment
+                    val plain = contentResolver.openInputStream(uri)!!.use { input ->
+                        unlockedFile.outputStream().use { copyAndCheckPlain(input, it) }
+                    }
+                    if (plain) return@withContext Outcome.OK
                     val mode = sigMode
                     // green tick stamp needs PdfUnlock's own check of the ORIGINAL file
                     val okEntry: SigEntry? = if (mode == 2) {
