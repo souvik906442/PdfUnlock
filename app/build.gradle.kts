@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -12,8 +14,10 @@ android {
         applicationId = "com.example.pdfunlock"
         minSdk = 24
         targetSdk = 35
-        versionCode = 19
-        versionName = "2.17"
+        // phones only; leaving out x86 keeps the OCR library small
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+        versionCode = 22
+        versionName = "2.20"
     }
 
     buildTypes {
@@ -36,7 +40,25 @@ android {
     }
 }
 
+// OCR language files (Bengali and English) are downloaded once while building
+val tessdata by tasks.registering {
+    val folder = layout.projectDirectory.dir("src/main/assets/tessdata").asFile
+    doLast {
+        folder.mkdirs()
+        for (lang in listOf("ben", "eng")) {
+            val target = folder.resolve("$lang.traineddata")
+            if (target.length() > 0) continue
+            val part = folder.resolve("$lang.part")
+            URI("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/$lang.traineddata")
+                .toURL().openStream().use { input -> part.outputStream().use { input.copyTo(it) } }
+            check(part.renameTo(target)) { "Could not save $lang.traineddata" }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(tessdata) }
+
 dependencies {
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")

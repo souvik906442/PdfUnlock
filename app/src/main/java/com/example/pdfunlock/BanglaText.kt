@@ -189,3 +189,35 @@ internal fun <T> typingOrder(drawn: List<Pair<String, T>>): List<Pair<String, T>
     waiting?.let { out.add(it) }
     return out
 }
+
+/**
+ * Collects glyphs as drawn. PDFs made by Chrome keep the real letters of a Bengali cluster in an
+ * "ActualText" note around its glyphs; then that text stands for all of them.
+ */
+internal class Glyphs {
+    val list = ArrayList<Glyph>()
+    var hasActualText = false
+        private set
+
+    // one entry per open marked section: its text, or null for an ordinary section
+    private val open = ArrayList<String?>()
+    private val held = ArrayList<Glyph>()
+
+    fun begin(actualText: String?) {
+        open.add(actualText)
+        if (actualText != null && actualText.any { it in '\u0980'..'\u09FF' }) hasActualText = true
+    }
+
+    fun add(glyph: Glyph) {
+        if (open.any { it != null }) held.add(glyph) else list.add(glyph)
+    }
+
+    fun end() {
+        if (open.isEmpty()) return
+        val text = open.removeAt(open.lastIndex) ?: return
+        if (open.any { it != null } || held.isEmpty()) return
+        val left = held.minOf { it.x }
+        list.add(Glyph(text, left, held[0].y, held.maxOf { it.x + it.width } - left, held[0].size))
+        held.clear()
+    }
+}

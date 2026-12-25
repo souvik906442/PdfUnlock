@@ -4,6 +4,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +41,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tom_roush.pdfbox.contentstream.operator.markedcontent.BeginMarkedContentSequence
+import com.tom_roush.pdfbox.contentstream.operator.markedcontent.BeginMarkedContentSequenceWithProperties
+import com.tom_roush.pdfbox.contentstream.operator.markedcontent.EndMarkedContentSequence
 import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -60,8 +66,23 @@ internal class PdfSearchState {
     var failed by mutableStateOf(false)
     val pages = mutableStateListOf<PageText>()
     var complete = false
+    // read the pages from their pictures instead of their text
+    var ocr by mutableStateOf(false)
+    var total by mutableStateOf(0)
+
+    /** Starts again, this time reading by OCR. */
+    fun useOcr() {
+        ocr = true
+        pages.clear()
+        complete = false
+        failed = false
+        current = 0
+        matches = emptyList()
+    }
 
     fun reset() {
+        ocr = false
+        total = 0
         open = false
         query = ""
         current = 0
@@ -85,7 +106,7 @@ internal class PdfSearchState {
 
 private class Collector(private val fonts: HashMap<COSDictionary, Map<Int, String>>) : PDFTextStripper() {
     // every glyph as drawn, used instead of the normal text when the page has Bengali
-    val glyphs = ArrayList<Glyph>()
+    val glyphs = Glyphs()
     var bengali = false
 
     val text = StringBuilder()
@@ -95,6 +116,18 @@ private class Collector(private val fonts: HashMap<COSDictionary, Map<Int, Strin
 
     init {
         sortByPosition = true
+        // needed to be told about ActualText sections
+        addOperator(BeginMarkedContentSequence())
+        addOperator(BeginMarkedContentSequenceWithProperties())
+        addOperator(EndMarkedContentSequence())
+    }
+
+    override fun beginMarkedContentSequence(tag: COSName?, properties: COSDictionary?) {
+        glyphs.begin(properties?.getString("ActualText"))
+    }
+
+    override fun endMarkedContentSequence() {
+        glyphs.end()
     }
 
     /** The glyph's letters according to the embedded font, for Bengali fonts only. */
@@ -114,7 +147,8 @@ private class Collector(private val fonts: HashMap<COSDictionary, Map<Int, Strin
         if (fixed != null) bengali = true
         val letters = fixed ?: text.unicode
         if (letters != null) {
-            glyphs.add(Glyph(letters, text.xDirAdj, text.yDirAdj, text.widthDirAdj, maxOf(text.fontSizeInPt, 3f)))
+            // yScale is the size on the page, whatever scaling the file uses
+            glyphs.add(Glyph(letters, text.xDirAdj, text.yDirAdj, text.widthDirAdj, maxOf(kotlin.math.abs(text.yScale), 3f)))
         }
         super.processTextPosition(text)
     }
@@ -164,7 +198,7 @@ private suspend fun readText(file: File, state: PdfSearchState) {
                 strip.endPage = i + 1
                 strip.getText(doc)
                 val result =
-                    if (strip.bengali) banglaPage(strip.glyphs, strip.width, strip.height)
+                    if (strip.bengali || strip.glyphs.hasActualText) banglaPage(strip.glyphs.list, strip.width, strip.height)
                     else PageText(strip.text.toString(), strip.boxes, strip.height / strip.width)
                 withContext(Dispatchers.Main) { state.pages.add(result) }
             }
@@ -175,11 +209,12 @@ private suspend fun readText(file: File, state: PdfSearchState) {
 /** Does the reading and matching while the search bar is open. [doc] identifies the open file. */
 @Composable
 internal fun PdfSearchWork(doc: Any, file: File, state: PdfSearchState) {
-    LaunchedEffect(doc, state.open) {
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(doc, state.open, state.ocr) {
         if (!state.open || state.complete) return@LaunchedEffect
         state.reading = true
         try {
-            readText(file, state)
+            if (state.ocr) readByOcr(context, file, state) else readText(file, state)
             state.complete = true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -238,8 +273,10 @@ internal fun BoxScope.SearchControls(p: Palette, state: PdfSearchState, top: Dp,
 
     val total = state.matches.size
     val line = when {
-        state.failed -> "Couldn’t read the text"
-        total > 0 -> "${state.current.coerceAtMost(total - 1) + 1} of $total" + if (state.reading) "…" else ""
+        state.failed -> if (state.ocr) "OCR failed" else "Couldn’t read the text"
+        total > 0 -> "${state.current.coerceAtMost(total - 1) + 1} of $total" +
+            if (!state.reading) "" else if (state.ocr) " · OCR ${state.pages.size}/${state.total}" else "…"
+        state.reading && state.ocr -> "OCR: page ${state.pages.size + 1} of ${state.total}…"
         state.reading -> "Reading page ${state.pages.size + 1}…"
         state.pages.all { it.text.isBlank() } -> "No searchable text"
         state.query.isBlank() -> "Type to search"
@@ -253,6 +290,17 @@ internal fun BoxScope.SearchControls(p: Palette, state: PdfSearchState, top: Dp,
             .clip(RoundedCornerShape(50)).background(p.frost).border(1.dp, p.rim, RoundedCornerShape(50))
             .padding(horizontal = 18.dp, vertical = 15.dp)
     )
+    // offered when the text of the PDF does not give the word
+    val bengali = state.query.any { it in '\u0980'..'\u09FF' }
+    val scanned = !state.reading && state.pages.all { it.text.isBlank() }
+    if (!state.ocr && (scanned || (state.query.isNotBlank() && (bengali || (total == 0 && !state.reading))))) {
+        Text(
+            "OCR দিয়ে খুঁজুন", color = Color.White, fontSize = 15.sp,
+            modifier = Modifier.align(Alignment.BottomStart).then(above).padding(start = 12.dp, bottom = bottom + 62.dp)
+                .clip(RoundedCornerShape(50)).background(Color(0xFF0A84FF)).clickable { state.useOcr() }
+                .padding(horizontal = 18.dp, vertical = 14.dp)
+        )
+    }
     Column(
         Modifier.align(Alignment.BottomEnd).then(above).padding(end = 12.dp, bottom = bottom),
         verticalArrangement = Arrangement.spacedBy(10.dp)
